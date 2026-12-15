@@ -3,4 +3,15 @@
 # missing here. The workflow also fails a PR that removes a line unless its
 # body has `guardmut-removed: <reason>`.
 # Sorted; one name per line.
-scaffold-refuses-open
+otlp-ack-timeout-below-deadline
+otlp-auth-checked
+otlp-capacity-before-enqueue
+otlp-deadline-clamp
+otlp-hard-cap-stops
+otlp-invalid-utf8-proto-payload
+otlp-malformed-kept
+otlp-request-too-large-retryable
+otlp-retry-window-floor
+otlp-sender-required
+otlp-unauthenticated-loopback
+otlp-volatile-sender-refused
