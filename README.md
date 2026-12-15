@@ -27,6 +27,7 @@ pipelines:
     connectors:
       - id: example
         plugin: "otlp"
+        type: source
         settings:
           # Maximum delay before an incomplete batch is read from the source. 0
           # returns what is already queued without waiting.
