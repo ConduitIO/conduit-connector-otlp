@@ -1,4 +1,4 @@
-module github.com/conduitio/conduit-connector-connectorname/tools
+module github.com/conduitio/conduit-connector-otlp/tools
 
 go 1.26.11
 

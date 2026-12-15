@@ -1,0 +1,6 @@
+# Every `// guard:` marker in internal/. tools/guardmut fails
+# when a name here has no marker (deleted or renamed) and when a marker is
+# missing here. The workflow also fails a PR that removes a line unless its
+# body has `guardmut-removed: <reason>`.
+# Sorted; one name per line.
+scaffold-refuses-open

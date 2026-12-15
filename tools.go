@@ -1,6 +1,6 @@
 //go:build tools
 
-package connectorname
+package otlp
 
 // Keeps the dependencies of the connector spec generator in go.mod and go.sum.
 // "make generate" runs "conn-sdk-cli specgen", which builds a small program

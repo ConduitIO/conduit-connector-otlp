@@ -2,19 +2,11 @@ VERSION=$(shell git describe --tags --dirty --always)
 
 .PHONY: build
 build:
-	go build -ldflags "-X 'github.com/conduitio/conduit-connector-connectorname.version=${VERSION}'" -o conduit-connector-connectorname cmd/connector/main.go
+	go build -ldflags "-X 'github.com/conduitio/conduit-connector-otlp.version=${VERSION}'" -o conduit-connector-otlp cmd/connector/main.go
 
 .PHONY: test
 test:
 	go test $(GOTEST_FLAGS) -race ./...
-
-.PHONY: test-integration
-test-integration:
-	# run required docker containers, execute integration tests, stop containers after tests
-	docker compose -f test/docker-compose.yml up -d
-	go test $(GOTEST_FLAGS) -v -race ./...; ret=$$?; \
-		docker compose -f test/docker-compose.yml down; \
-		exit $$ret
 
 .PHONY: generate
 generate:
@@ -34,3 +26,12 @@ fmt:
 .PHONY: lint
 lint:
 	golangci-lint run
+
+GUARDMUT_FLAGS ?=
+
+# Guard mutation gate (tools/guardmut): removes each `// guard:` marker in the
+# internal/ and requires the named tests to fail.
+.PHONY: guardmut
+guardmut:
+	cd tools && go run ./guardmut -root .. -dirs internal \
+		-baseline ../.github/guardmut-baseline.txt -guards ../.github/guardmut-guards.txt -timeout 10m $(GUARDMUT_FLAGS)
