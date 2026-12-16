@@ -44,6 +44,14 @@ const (
 	// maxRequestHardCap before the receiver saw it; the sender drops it. The
 	// source stops.
 	CodeRequestOverHardCap = "otlp.request_over_hard_cap"
+	// CodeRequestRefusedByLibrary: the gRPC library refused a request before
+	// the receiver saw it with a code the sender treats as permanent (an
+	// unknown compression, an unreadable stream); the sender drops it. The
+	// source stops.
+	CodeRequestRefusedByLibrary = "otlp.request_refused_by_library"
+	// CodeHandlerPanic: the handler panicked; the request was answered
+	// UNAVAILABLE.
+	CodeHandlerPanic = "otlp.handler_panic"
 	// CodeMalformedBody: a request body that is not an OTLP export request,
 	// kept as one raw record.
 	CodeMalformedBody = "otlp.malformed_body"

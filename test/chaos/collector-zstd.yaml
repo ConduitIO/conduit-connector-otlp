@@ -1,0 +1,36 @@
+# The otlp_grpc exporter with compression: zstd (Collector 0.167.0 offers gzip, zstd, snappy and none). A sender the receiver admits: collector-persistent-queue with
+# max_elapsed_time 0 (sender.retryWindow: unlimited).
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+  file_storage:
+    directory: /var/lib/otelcol/queue
+    fsync: true
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+exporters:
+  otlp_grpc:
+    endpoint: host.docker.internal:47517
+    tls:
+      insecure: true
+    compression: zstd
+    headers:
+      authorization: "Bearer chaos-token"
+    timeout: 5s
+    retry_on_failure:
+      enabled: true
+      initial_interval: 200ms
+      max_interval: 1s
+      max_elapsed_time: 0
+    sending_queue:
+      enabled: true
+      storage: file_storage
+service:
+  extensions: [health_check, file_storage]
+  pipelines:
+    logs:
+      receivers: [otlp]
+      exporters: [otlp_grpc]

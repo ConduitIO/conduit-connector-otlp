@@ -55,7 +55,6 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
-	_ "google.golang.org/grpc/encoding/gzip" // senders compress by default (O11)
 	"google.golang.org/grpc/mem"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/stats"
@@ -100,6 +99,7 @@ func New(opts Options, log zerolog.Logger) (*Receiver, error) {
 
 // Start listens and serves.
 func (r *Receiver) Start(ctx context.Context) error {
+	maxDecompressed.Store(int64(r.opts.MaxRequestHardCap) + 1)
 	sopts := []grpc.ServerOption{
 		// The library's limit is the hard cap only; the receiver decides
 		// maxRequestBytes itself so it can answer retryably (O14, O3').
@@ -224,7 +224,6 @@ func (r *Receiver) export(ctx context.Context, body []byte) ([]byte, error) {
 	// operator can raise the limit within the sender's window (O14).
 	// guard: otlp-request-too-large-retryable tests=^TestExport_TooLargeIsUnavailable$ pkgs=./internal/receiver
 	if len(body) > r.opts.MaxRequestBytes {
-		metricTooLarge.Inc()
 		r.log.Error().Str("code", CodeRequestTooLarge).Int("size", len(body)).Int("limit", r.opts.MaxRequestBytes).
 			Msg("export request over maxRequestBytes, answered UNAVAILABLE; the sender keeps it and retries: raise maxRequestBytes within its retry window")
 		return nil, r.unavailable(CodeRequestTooLarge, "%d bytes over maxRequestBytes %d", len(body), r.opts.MaxRequestBytes)
@@ -232,10 +231,15 @@ func (r *Receiver) export(ctx context.Context, body []byte) ([]byte, error) {
 	received := r.now()
 	req := plogotlp.NewExportRequest()
 	var recs []opencdc.Record
-	if err := req.UnmarshalProto(body); err != nil {
+	if raw, why, marked := unmarkRaw(body); marked {
+		// A body the decompressor could not decompress (compression.go):
+		// kept as received, like any malformed body.
+		recs = []opencdc.Record{malformedRecord(raw, fmt.Errorf("%w: %s", errUndecompressable, why), "grpc", received)}
+		r.log.Warn().Str("code", CodeMalformedBody).Int("size", len(raw)).Str("error", why).
+			Msg("export body could not be decompressed, kept as one raw record")
+	} else if err := req.UnmarshalProto(body); err != nil {
 		// guard: otlp-malformed-kept tests=^TestExport_MalformedBodyIsKept$ pkgs=./internal/receiver
 		recs = []opencdc.Record{malformedRecord(body, err, "grpc", received)}
-		metricMalformed.Inc()
 		r.log.Warn().Str("code", CodeMalformedBody).Int("size", len(body)).Err(err).
 			Msg("export body is not an OTLP request, kept as one raw record")
 	} else {
@@ -267,9 +271,8 @@ func (r *Receiver) await(ctx context.Context, pending *request, n int) ([]byte, 
 		// Answer before the caller gives up, whatever the profile declared (O5).
 		// guard: otlp-deadline-clamp tests=^TestExport_AnswersBeforeTheCallersDeadline$ pkgs=./internal/receiver
 		if left := time.Until(dl) - deadlineMargin; left < wait {
-			if left < r.ackTimeout {
-				metricDeadlineShort.Inc()
-			}
+			r.log.Warn().Str("code", "otlp.deadline_shorter_than_ack_timeout").Dur("deadline_left", left).Dur("ack_timeout", r.ackTimeout).
+				Msg("the caller's deadline is shorter than ackTimeout: sender.exportTimeout is declared too high")
 			wait = max(left, 0)
 		}
 	}
@@ -285,7 +288,6 @@ func (r *Receiver) await(ctx context.Context, pending *request, n int) ([]byte, 
 		}
 		return resp, nil
 	case <-t.C:
-		metricAckTimeouts.Inc()
 		r.log.Warn().Str("code", CodeAckTimeout).Int("records", n).Dur("waited", wait).
 			Msg("records not acknowledged in time, answered UNAVAILABLE; the sender's retry may duplicate them")
 		return nil, r.unavailable(CodeAckTimeout, "%d records not acknowledged within %s", n, wait)
@@ -322,6 +324,8 @@ type rawMsg struct{ b []byte }
 
 var errCodecType = errors.New("rawCodec: unexpected message type")
 
+var errUndecompressable = errors.New("the body could not be decompressed")
+
 // rawCodec is the server's codec: requests arrive as bytes, responses leave as
 // bytes.
 type rawCodec struct{}
@@ -350,7 +354,7 @@ var serviceDesc = grpc.ServiceDesc{
 	HandlerType: (*any)(nil),
 	Methods: []grpc.MethodDesc{{
 		MethodName: "Export",
-		Handler: func(srv any, ctx context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+		Handler: func(srv any, ctx context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (_ any, err error) {
 			var in rawMsg
 			if err := dec(&in); err != nil {
 				return nil, err
@@ -359,6 +363,16 @@ var serviceDesc = grpc.ServiceDesc{
 			if !ok {
 				return nil, status.Error(codes.Unavailable, "otlp receiver not registered")
 			}
+			// A panic must not reach the library, which would answer
+			// UNKNOWN or kill the plugin: answer UNAVAILABLE, so the sender
+			// keeps the request.
+			defer func() {
+				if p := recover(); p != nil {
+					recv.log.Error().Str("code", CodeHandlerPanic).Interface("panic", p).
+						Msg("export handler panicked, answered UNAVAILABLE")
+					err = recv.unavailable(CodeHandlerPanic, "the receiver failed on this request")
+				}
+			}()
 			resp, err := recv.export(ctx, in.b)
 			if err != nil {
 				return nil, err
@@ -369,9 +383,13 @@ var serviceDesc = grpc.ServiceDesc{
 	Metadata: "opentelemetry/proto/collector/logs/v1/logs_service.proto",
 }
 
-// hardCapStats sees an RPC the library ended with RESOURCE_EXHAUSTED before
-// the handler ran: a request over maxRequestHardCap (O15). The sender drops
-// it, so the source stops loudly (DeVaris, 2026-12-15, option (a)).
+// hardCapStats sees an RPC the library ended before the handler ran. The
+// library answers such an RPC itself, with a code the Collector treats as
+// permanent (RESOURCE_EXHAUSTED over the hard cap, O15; UNIMPLEMENTED for an
+// unknown compression; INTERNAL for a stream it could not read), so the
+// sender drops the request. The source stops loudly (DeVaris, 2026-12-15,
+// option (a), and review B1 on #11). A caller that cancelled or ran out of
+// time is not a refusal: it retries.
 type hardCapStats struct{ r *Receiver }
 
 type handledKey struct{}
@@ -405,17 +423,29 @@ func (s hardCapStats) HandleRPC(ctx context.Context, rs stats.RPCStats) {
 	}
 	st, _ := status.FromError(end.Error)
 	h, _ := ctx.Value(handledKey{}).(*handledFlag)
-	if st.Code() != codes.ResourceExhausted || (h != nil && h.get()) {
-		return
+	if h != nil && h.get() {
+		return // the handler answered; it only sends UNAVAILABLE
 	}
-	metricOverHardCap.Inc()
-	err := errf(CodeRequestOverHardCap, "maxRequestHardCap",
-		"lower the sender's batch size under maxRequestBytes, restart the pipeline, and replay the lost request from its origin (runbook otlp-request-too-large)",
-		"the gRPC library refused a request over maxRequestHardCap %d (%s); the sender drops it", s.r.opts.MaxRequestHardCap, st.Message())
-	s.r.log.Error().Str("code", CodeRequestOverHardCap).Int("limit", s.r.opts.MaxRequestHardCap).Str("detail", st.Message()).
-		Msg("request over the hard cap was dropped by the sender; stopping the source")
-	// guard: otlp-hard-cap-stops tests=^TestExport_OverHardCapStopsTheSource$ pkgs=./internal/receiver
-	s.r.stop(err)
+	switch st.Code() { //nolint:exhaustive // every other code is a refusal
+	case codes.OK, codes.Canceled, codes.DeadlineExceeded:
+		return
+	case codes.ResourceExhausted:
+		err := errf(CodeRequestOverHardCap, "maxRequestHardCap",
+			"lower the sender's batch size under maxRequestBytes, restart the pipeline, and replay the lost request from its origin (runbook otlp-request-too-large)",
+			"the gRPC library refused a request over maxRequestHardCap %d (%s); the sender drops it", s.r.opts.MaxRequestHardCap, st.Message())
+		s.r.log.Error().Str("code", CodeRequestOverHardCap).Int("limit", s.r.opts.MaxRequestHardCap).Str("detail", st.Message()).
+			Msg("request over the hard cap was dropped by the sender; stopping the source")
+		// guard: otlp-hard-cap-stops tests=^TestExport_OverHardCapStopsTheSource$ pkgs=./internal/receiver
+		s.r.stop(err)
+	default:
+		err := errf(CodeRequestRefusedByLibrary, "",
+			"check the sender's compression (gzip, zstd, snappy or none) and transport, restart the pipeline, and replay the lost request from its origin",
+			"the gRPC library refused a request before the receiver saw it with %s (%s); the sender drops it", st.Code(), st.Message())
+		s.r.log.Error().Str("code", CodeRequestRefusedByLibrary).Str("grpc_code", st.Code().String()).Str("detail", st.Message()).
+			Msg("request refused by the gRPC library was dropped by the sender; stopping the source")
+		// guard: otlp-library-refusal-stops tests=^TestStats_LibraryRefusalStopsTheSource$ pkgs=./internal/receiver
+		s.r.stop(err)
+	}
 }
 
 func (hardCapStats) TagConn(ctx context.Context, _ *stats.ConnTagInfo) context.Context { return ctx }

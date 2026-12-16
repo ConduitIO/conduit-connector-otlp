@@ -17,6 +17,7 @@ package receiver
 import (
 	"encoding/hex"
 	"fmt"
+	"math"
 	"strconv"
 	"time"
 
@@ -117,16 +118,20 @@ func fillMeta(meta opencdc.Metadata, lr plog.LogRecord, sl plog.ScopeLogs, servi
 	meta[MetaTime] = strconv.FormatUint(t, 10)
 	meta[MetaObservedTime] = strconv.FormatUint(obs, 10)
 	// The record's time, else its observed time, else none: the Collector
-	// does not fill observed time for OTLP input, and no time is invented.
+	// does not fill observed time for OTLP input, and no time is invented. A
+	// value above MaxInt64 nanoseconds cannot be a time.Time; it is treated as
+	// unset, never wrapped (invariant 6). The raw values stay in metadata.
 	switch {
-	case t != 0:
-		meta[MetaTimeSource] = "time"
-		meta.SetCreatedAt(time.Unix(0, int64(t))) //nolint:gosec // OTLP times are unix nanos
-	case obs != 0:
-		meta[MetaTimeSource] = "observed"
-		meta.SetCreatedAt(time.Unix(0, int64(obs))) //nolint:gosec // OTLP times are unix nanos
+	case validTime(t):
+		meta[MetaTimeSource] = timeSourceTime
+		meta.SetCreatedAt(time.Unix(0, int64(t))) //nolint:gosec // checked by validTime
+	case validTime(obs):
+		meta[MetaTimeSource] = timeSourceObserved
+		meta.SetCreatedAt(time.Unix(0, int64(obs))) //nolint:gosec // checked by validTime
+	case t > math.MaxInt64 || obs > math.MaxInt64:
+		meta[MetaTimeSource] = timeSourceOutOfRange
 	default:
-		meta[MetaTimeSource] = "none"
+		meta[MetaTimeSource] = timeSourceNone
 	}
 	meta[MetaSeverityNum] = strconv.Itoa(int(lr.SeverityNumber()))
 	setIf(meta, MetaSeverityText, lr.SeverityText())
@@ -140,6 +145,23 @@ func fillMeta(meta opencdc.Metadata, lr plog.LogRecord, sl plog.ScopeLogs, servi
 	setIf(meta, MetaServiceName, service)
 	setIf(meta, MetaScopeName, sl.Scope().Name())
 	setIf(meta, MetaScopeVersion, sl.Scope().Version())
+}
+
+// Values of otlp.time_source.
+const (
+	timeSourceTime       = "time"
+	timeSourceObserved   = "observed"
+	timeSourceOutOfRange = "out_of_range"
+	timeSourceNone       = "none"
+)
+
+// validTime reports whether t is a set time that fits time.Unix.
+func validTime(t uint64) bool {
+	// guard: otlp-time-not-wrapped tests=^TestMap_TimeAboveMaxInt64IsNotWrapped$ pkgs=./internal/receiver
+	if t > math.MaxInt64 {
+		return false
+	}
+	return t != 0
 }
 
 func setIf(meta opencdc.Metadata, k, v string) {

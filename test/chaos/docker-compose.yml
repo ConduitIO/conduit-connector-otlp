@@ -7,7 +7,7 @@ services:
     user: "0:0"
     command: ["--config=/etc/otelcol/config.yaml"]
     volumes:
-      - ./collector.yaml:/etc/otelcol/config.yaml:ro
+      - ./${OTLP_CHAOS_CONFIG:-collector.yaml}:/etc/otelcol/config.yaml:ro
       - queue:/var/lib/otelcol/queue
     ports:
       - "127.0.0.1:47527:4317"

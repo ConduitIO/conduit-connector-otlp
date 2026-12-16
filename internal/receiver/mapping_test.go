@@ -46,9 +46,9 @@ func sampleLogs() plog.Logs {
 	return ld
 }
 
-func mapLogs(t *testing.T, ld plog.Logs, format string) []opencdc.Record {
+func mapLogs(t *testing.T, ld plog.Logs, _ string) []opencdc.Record {
 	t.Helper()
-	recs, err := mapRequest(plogotlp.NewExportRequestFromLogs(ld), format, "grpc", time.Unix(0, 42))
+	recs, err := mapRequest(plogotlp.NewExportRequestFromLogs(ld), FormatOTLPJSON, "grpc", time.Unix(0, 42))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,5 +138,29 @@ func TestMap_InvalidUTF8IsProtobuf(t *testing.T) {
 	}
 	if recs[1].Metadata[MetaPayloadFormat] != FormatOTLPJSON {
 		t.Fatal("the next record lost the configured format")
+	}
+}
+
+// Review B3 on #11: a time above MaxInt64 must not wrap into a wrong createdAt.
+func TestMap_TimeAboveMaxInt64IsNotWrapped(t *testing.T) {
+	const huge = uint64(1)<<63 + 5
+	ld := plog.NewLogs()
+	sl := ld.ResourceLogs().AppendEmpty().ScopeLogs().AppendEmpty()
+	sl.LogRecords().AppendEmpty().SetTimestamp(pcommon.Timestamp(huge))
+	both := sl.LogRecords().AppendEmpty()
+	both.SetTimestamp(pcommon.Timestamp(huge))
+	both.SetObservedTimestamp(pcommon.Timestamp(7))
+	recs := mapLogs(t, ld, FormatOTLPJSON)
+	if recs[0].Metadata[MetaTimeSource] != "out_of_range" || recs[0].Metadata[MetaTime] != "9223372036854775813" {
+		t.Fatalf("metadata %v", recs[0].Metadata)
+	}
+	if c, err := recs[0].Metadata.GetCreatedAt(); err == nil {
+		t.Fatalf("createdAt set to %v for a time above MaxInt64", c)
+	}
+	if recs[1].Metadata[MetaTimeSource] != "observed" {
+		t.Fatalf("time source %q", recs[1].Metadata[MetaTimeSource])
+	}
+	if c, _ := recs[1].Metadata.GetCreatedAt(); c.UnixNano() != 7 {
+		t.Fatalf("createdAt %v", c)
 	}
 }

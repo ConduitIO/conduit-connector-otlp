@@ -120,6 +120,9 @@ func (l *ledger) ack(pos opencdc.Position) error {
 	delete(l.pending, p.Seq)
 	l.pendingBytes -= e.bytes
 	e.req.remaining--
+	// Invariant 1: the request is answered with success only when its last
+	// record is acknowledged.
+	// guard: otlp-answer-after-every-ack tests=^TestExport_AnswersOnlyAfterEveryAck$ pkgs=./internal/receiver
 	if e.req.remaining == 0 {
 		close(e.req.done)
 	}

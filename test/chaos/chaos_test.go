@@ -48,10 +48,11 @@ const (
 	health      = "http://127.0.0.1:47528/"
 )
 
-func compose(t *testing.T, args ...string) {
+func compose(t *testing.T, config string, args ...string) {
 	t.Helper()
 	dir, _ := filepath.Abs(".")
 	cmd := exec.CommandContext(context.Background(), "docker", append([]string{"compose", "-p", "otlp-chaos", "-f", filepath.Join(dir, "docker-compose.yml")}, args...)...)
+	cmd.Env = append(os.Environ(), "OTLP_CHAOS_CONFIG="+config)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("docker compose %v: %v\n%s", args, err, out)
 	}
@@ -71,8 +72,10 @@ func waitHealthy(t *testing.T) {
 	t.Fatal("collector not healthy")
 }
 
-// TestChaos_KillReceiverAndCollector: a client sends 3000 sequence-numbered
-// records to a Collector with a persistent queue and max_elapsed_time 0. The
+// TestChaos_KillReceiverAndCollector: for each Collector exporter setting
+// (otlp_grpc with gzip, zstd and snappy, the compressions Collector 0.167.0
+// offers besides none), a client sends 3000 sequence-numbered records to a
+// Collector with a persistent queue and max_elapsed_time 0. The
 // receiver (a child process running the Source and a durable "destination"
 // that fsyncs each record before acking it) is SIGKILLed mid-stream and
 // restarted, and so is the Collector. Every record must arrive at least once.
@@ -80,9 +83,20 @@ func TestChaos_KillReceiverAndCollector(t *testing.T) {
 	if os.Getenv("OTLP_CHAOS") != "1" {
 		t.Skip("set OTLP_CHAOS=1 (make test-chaos); needs Docker")
 	}
+	for _, sender := range []struct{ name, config string }{
+		{"grpc", "collector.yaml"},
+		{"grpc-zstd", "collector-zstd.yaml"},
+		{"grpc-snappy", "collector-snappy.yaml"},
+	} {
+		t.Run(sender.name, func(t *testing.T) { chaosRun(t, sender.config) })
+	}
+}
+
+func chaosRun(t *testing.T, config string) {
+	t.Helper()
 	out := filepath.Join(t.TempDir(), "written")
-	compose(t, "up", "-d", "--force-recreate")
-	t.Cleanup(func() { compose(t, "down", "-v") })
+	compose(t, config, "up", "-d", "--force-recreate")
+	t.Cleanup(func() { compose(t, config, "down", "-v") })
 	waitHealthy(t)
 
 	child := startChild(t, out)
@@ -103,7 +117,7 @@ func TestChaos_KillReceiverAndCollector(t *testing.T) {
 	if b, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("docker kill: %v %s", err, b)
 	}
-	compose(t, "start")
+	compose(t, config, "start")
 	waitHealthy(t)
 
 	if err := <-genDone; err != nil {

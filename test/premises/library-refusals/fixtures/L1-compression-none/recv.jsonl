@@ -1,0 +1,1 @@
+{"t":"00:39:10.437","transport":"grpc","n":10,"seqs":[0,1,2,3,4,5,6,7,8,9],"run":"L1-none","answer":"OK partialRejected=0","deadlineMs":4997,"ctype":"application/grpc","ua":"OpenTelemetry Collector Contrib/0.167.0 (linux/arm64) grpc-go/1.85.0","bytes":786,"utf8Valid":true,"timeNs":[1797381550418726000,1797381550418727000,1797381550418728000],"observedNs":[0,0,0]}

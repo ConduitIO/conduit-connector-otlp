@@ -29,8 +29,14 @@ relies on (verified against the OpenTelemetry Collector), are in ConduitIO/condu
 - A request over `maxRequestHardCap` (256 MiB) is refused by the gRPC library before the receiver sees it, and the
   sender drops it. The source detects it and stops with `otlp.request_over_hard_cap` (a decided, bounded residual: a
   Collector at its defaults accepts at most 4 MiB per request).
-- A body that is not an OTLP request is kept as one raw record (`otlp.malformed=true`), acknowledged, then answered
-  with success.
+- A body that is not an OTLP request, or that cannot be decompressed, is kept as one raw record
+  (`otlp.malformed=true`), acknowledged, then answered with success.
+- Compression: gzip, zstd and snappy, every compression the Collector's `otlp_grpc` exporter offers (0.167.0).
+- Anything the gRPC library still answers before the receiver runs (for example `UNIMPLEMENTED` for an unknown
+  compression) is dropped by the sender, so the source stops with `otlp.request_refused_by_library`.
+- A panic while handling a request is answered `UNAVAILABLE` (`otlp.handler_panic`).
+- Every refusal and stop is a coded log line (`otlp.request_too_large`, `otlp.ack_timeout`, ...). A standalone
+  connector has no metrics endpoint, so the coded logs are the signal.
 
 ### Sender profile
 
