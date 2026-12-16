@@ -1,4 +1,9 @@
 version: 2
+# Fails the release if the ldflags below do not stamp the version into the
+# specification (the linker ignores -X for a missing symbol).
+before:
+  hooks:
+    - ./scripts/check-version-stamp.sh {{ .Tag }}
 builds:
   - main: ./cmd/connector/main.go
     goos:
@@ -7,6 +12,8 @@ builds:
       - windows
     env:
       - CGO_ENABLED=0
+    ldflags:
+      - "-s -w -X 'github.com/conduitio/conduit-connector-otlp.version={{ .Tag }}'"
 checksum:
   name_template: checksums.txt
 archives:
