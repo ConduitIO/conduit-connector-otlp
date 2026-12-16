@@ -7,6 +7,12 @@ builds:
       - windows
     env:
       - CGO_ENABLED=0
+    ldflags:
+      - "-s -w -X 'github.com/conduitio/conduit-connector-otlp.version={{ .Tag }}'"
+# publish.yml creates the release on the same tag, in parallel; keep it
+# instead of failing on "already exists".
+release:
+  mode: keep-existing
 checksum:
   name_template: checksums.txt
 archives:
