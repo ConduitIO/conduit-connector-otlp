@@ -248,7 +248,9 @@ func (r *Receiver) refuseHTTP(w http.ResponseWriter, f *refusal) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	// guard: otlp-http-refusal-503 tests=^TestHTTP_AckTimeoutIs503$ pkgs=./internal/receiver
 	w.WriteHeader(http.StatusServiceUnavailable)
-	_, _ = io.WriteString(w, f.Error()) //nolint:gosec // text/plain with nosniff; the text is the coded refusal
+	// Only the stable code goes in the body: the message can carry request
+	// data (a path, a method), which is not echoed back.
+	_, _ = io.WriteString(w, f.code)
 }
 
 func (r *Receiver) closeHTTP(ctx context.Context) {
