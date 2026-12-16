@@ -74,8 +74,8 @@ func waitHealthy(t *testing.T) {
 
 // TestChaos_KillReceiverAndCollector: for each Collector exporter setting
 // (otlp_grpc with gzip, zstd and snappy, the compressions Collector 0.167.0
-// offers besides none), a client sends 3000 sequence-numbered records to a
-// Collector with a persistent queue and max_elapsed_time 0. The
+// offers besides none, and otlphttp with every compression it offers), a client sends 3000 sequence-numbered
+// records to a Collector with a persistent queue and max_elapsed_time 0. The
 // receiver (a child process running the Source and a durable "destination"
 // that fsyncs each record before acking it) is SIGKILLed mid-stream and
 // restarted, and so is the Collector. Every record must arrive at least once.
@@ -83,12 +83,19 @@ func TestChaos_KillReceiverAndCollector(t *testing.T) {
 	if os.Getenv("OTLP_CHAOS") != "1" {
 		t.Skip("set OTLP_CHAOS=1 (make test-chaos); needs Docker")
 	}
-	for _, sender := range []struct{ name, config string }{
+	for _, transport := range []struct{ name, config string }{
 		{"grpc", "collector.yaml"},
 		{"grpc-zstd", "collector-zstd.yaml"},
 		{"grpc-snappy", "collector-snappy.yaml"},
+		{"http", "collector-http.yaml"},
+		{"http-zstd", "collector-http-zstd.yaml"},
+		{"http-snappy", "collector-http-snappy.yaml"},
+		{"http-x-snappy-framed", "collector-http-x-snappy-framed.yaml"},
+		{"http-deflate", "collector-http-deflate.yaml"},
+		{"http-zlib", "collector-http-zlib.yaml"},
+		{"http-lz4", "collector-http-lz4.yaml"},
 	} {
-		t.Run(sender.name, func(t *testing.T) { chaosRun(t, sender.config) })
+		t.Run(transport.name, func(t *testing.T) { chaosRun(t, transport.config) })
 	}
 }
 
@@ -231,7 +238,8 @@ func readSeqs(t *testing.T, out string) map[int]int {
 }
 
 // TestChaosHelper is the process the chaos test kills: the Source on
-// 0.0.0.0:47517 (the Collector in Docker connects through the host gateway),
+// 0.0.0.0:47517 (gRPC) and 0.0.0.0:47518 (HTTP); the Collector in Docker
+// connects through the host gateway,
 // and a destination that appends each record's seq with fsync before acking
 // it, as a durable destination would. It is slow on purpose: a backlog of
 // unacknowledged records is what an early success would lose.
@@ -242,7 +250,7 @@ func TestChaosHelper(t *testing.T) {
 	ctx := context.Background()
 	src := otlp.Connector.NewSource()
 	cfg := map[string]string{
-		"address": "0.0.0.0:47517", "auth.bearer.tokens": "chaos-token",
+		"address": "0.0.0.0:47517", "http.address": "0.0.0.0:47518", "auth.bearer.tokens": "chaos-token",
 		"sender.profile": "collector-persistent-queue", "sender.retryWindow": "unlimited",
 		"sender.exportTimeout": "5s",
 	}

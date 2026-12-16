@@ -21,7 +21,7 @@ import (
 
 func validOptions() Options {
 	return Options{
-		Address: "127.0.0.1:0", AllowUnauthenticated: true,
+		Address: "127.0.0.1:0", HTTPAddress: "127.0.0.1:0", AllowUnauthenticated: true,
 		SenderProfile: ProfileCollectorPersistentQueue, SenderExportTimeout: 5 * time.Second,
 		SenderRetryWindow: RetryWindowUnlimited, MinSenderRetryWindow: time.Hour,
 		MaxRequestBytes: 64 << 20, MaxRequestHardCap: 256 << 20, MaxConcurrentStreams: 4,
@@ -47,6 +47,7 @@ func TestOptions_Refusals(t *testing.T) {
 		"ack timeout at the deadline": {func(o *Options) { o.AckTimeout = 5 * time.Second }, CodeAckTimeoutExceedsDeadline},
 		"ack timeout in the margin":   {func(o *Options) { o.AckTimeout = 4900 * time.Millisecond }, CodeAckTimeoutExceedsDeadline},
 		"no auth off loopback":        {func(o *Options) { o.Address = "0.0.0.0:4317" }, CodeAuthRequired},
+		"no auth, HTTP off loopback":  {func(o *Options) { o.HTTPAddress = "0.0.0.0:4318" }, CodeAuthRequired},
 		"no auth at all":              {func(o *Options) { o.AllowUnauthenticated = false }, CodeAuthRequired},
 		"empty bearer token":          {func(o *Options) { o.BearerTokens = []string{" "} }, CodeConfigInvalid},
 		"hard cap below the limit":    {func(o *Options) { o.MaxRequestHardCap = 1 << 20 }, CodeConfigInvalid},

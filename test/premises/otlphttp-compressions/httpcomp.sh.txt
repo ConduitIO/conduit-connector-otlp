@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Review of conduit-connector-otlp#12: which compressions Collector 0.167.0's
+# otlphttp exporter offers, and the Content-Encoding and leading bytes it sends.
+set -u
+. /private/tmp/claude-501/-Users-devarisbrown-Code-projects-conduit-ecosystem-conduit/30bbb8f7-c75c-4961-b476-b9b281876400/scratchpad/otlp-premises/lib.sh
+for c in gzip zstd snappy x-snappy-framed deflate zlib lz4 br none; do
+  d=$(newcase H1-otlphttp-compression-$c); mode '{"fail":0}'; cp $P/mode.json $d/
+  cat > $P/collector.yaml <<YAML
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+exporters:
+  otlphttp:
+    endpoint: http://host.docker.internal:47318
+    compression: $c
+    retry_on_failure:
+      enabled: false
+service:
+  extensions: [health_check]
+  pipelines:
+    logs:
+      receivers: [otlp]
+      exporters: [otlphttp]
+YAML
+  cp $P/collector.yaml $d/
+  recv_start $d
+  if up; then $PROBE gen -run H1-$c -n 10 -batch 10 > $d/gen.out 2>&1; sleep 4; fi
+  recv_stop; clog $d; down
+  echo "== $c: $(python3 -I -c 'import json,sys
+try:
+  [print(e["encoding"] or "(none)", e["ctype"], e.get("rawHead",""), "decodeErr=" + (e.get("err") or "")[:60]) for e in map(json.loads, open(sys.argv[1]))]
+except FileNotFoundError: print("no request")' $d/recv.jsonl) $(grep -o -E 'unsupported compression type[^"\\]*|Error: [^\\]{0,120}' $d/collector.log | head -1)"
+done

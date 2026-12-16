@@ -49,6 +49,9 @@ const (
 	// unknown compression, an unreadable stream); the sender drops it. The
 	// source stops.
 	CodeRequestRefusedByLibrary = "otlp.request_refused_by_library"
+	// CodeBodyReadFailed: reading an HTTP request body failed (the client
+	// went away or stalled); nothing was taken, answered 503.
+	CodeBodyReadFailed = "otlp.body_read_failed"
 	// CodeHandlerPanic: the handler panicked; the request is kept as one raw
 	// record (metadata otlp.handler_panic).
 	CodeHandlerPanic = "otlp.handler_panic"
@@ -110,6 +113,8 @@ const (
 // Options configures a Receiver.
 type Options struct {
 	Address string
+	// HTTPAddress is the OTLP/HTTP listen address; "" turns HTTP intake off.
+	HTTPAddress string
 
 	BearerTokens         []string
 	AllowUnauthenticated bool
@@ -231,15 +236,20 @@ func (o *Options) checkAuth() error {
 		return errf(CodeAuthRequired, "auth.bearer.tokens", "set auth.bearer.tokens, or allowUnauthenticated on a loopback address",
 			"the receiver needs authentication")
 	}
-	host, _, err := net.SplitHostPort(o.Address)
-	if err != nil {
-		return errf(CodeConfigInvalid, "address", "use host:port", "address %q: %v", o.Address, err)
-	}
-	ip := net.ParseIP(host)
-	// guard: otlp-unauthenticated-loopback tests=^TestOptions_Refusals$ pkgs=./internal/receiver
-	if host != "localhost" && (ip == nil || !ip.IsLoopback()) {
-		return errf(CodeAuthRequired, "allowUnauthenticated", "set auth.bearer.tokens, or listen on 127.0.0.1",
-			"allowUnauthenticated is allowed only on a loopback address, not %q", host)
+	for path, addr := range map[string]string{"address": o.Address, "http.address": o.HTTPAddress} {
+		if addr == "" {
+			continue
+		}
+		host, _, err := net.SplitHostPort(addr)
+		if err != nil {
+			return errf(CodeConfigInvalid, path, "use host:port", "%s %q: %v", path, addr, err)
+		}
+		ip := net.ParseIP(host)
+		// guard: otlp-unauthenticated-loopback tests=^TestOptions_Refusals$ pkgs=./internal/receiver
+		if host != "localhost" && (ip == nil || !ip.IsLoopback()) {
+			return errf(CodeAuthRequired, "allowUnauthenticated", "set auth.bearer.tokens, or listen on 127.0.0.1",
+				"allowUnauthenticated is allowed only on a loopback address, not %q (%s)", host, path)
+		}
 	}
 	return nil
 }

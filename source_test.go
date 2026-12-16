@@ -75,7 +75,7 @@ func TestSource_ConfigRefusals(t *testing.T) {
 // End to end through the Source: an export is answered after Ack.
 func TestSource_ExportAnsweredAfterAck(t *testing.T) {
 	s, err := configure(t, map[string]string{
-		"address": "127.0.0.1:0", "allowUnauthenticated": "true",
+		"address": "127.0.0.1:0", "http.address": "127.0.0.1:0", "allowUnauthenticated": "true",
 		"sender.profile": "collector-persistent-queue", "sender.retryWindow": "unlimited",
 	})
 	if err != nil {

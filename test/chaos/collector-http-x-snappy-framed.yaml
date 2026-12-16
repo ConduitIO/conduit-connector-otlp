@@ -1,0 +1,34 @@
+# The otlphttp variant with compression: x-snappy-framed. A sender the receiver admits: collector-persistent-queue with
+# max_elapsed_time 0 (sender.retryWindow: unlimited).
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+  file_storage:
+    directory: /var/lib/otelcol/queue
+    fsync: true
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+exporters:
+  otlphttp:
+    endpoint: http://host.docker.internal:47518
+    compression: x-snappy-framed
+    headers:
+      authorization: "Bearer chaos-token"
+    timeout: 5s
+    retry_on_failure:
+      enabled: true
+      initial_interval: 200ms
+      max_interval: 1s
+      max_elapsed_time: 0
+    sending_queue:
+      enabled: true
+      storage: file_storage
+service:
+  extensions: [health_check, file_storage]
+  pipelines:
+    logs:
+      receivers: [otlp]
+      exporters: [otlphttp]
