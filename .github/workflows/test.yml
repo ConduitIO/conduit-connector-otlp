@@ -18,3 +18,8 @@ jobs:
 
       - name: Test
         run: make test GOTEST_FLAGS="-v -count=1"
+
+      # The release ldflags (.goreleaser.yml) must stamp the version; the
+      # linker ignores -X for a missing symbol, so check it on every change.
+      - name: Version stamp
+        run: ./scripts/check-version-stamp.sh v0.0.0-ci

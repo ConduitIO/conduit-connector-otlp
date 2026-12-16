@@ -32,12 +32,27 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: 'go.mod'
+
+      # Fails the release before it is created, built or signed if the release
+      # ldflags do not stamp the tag into the specification's version, which
+      # Conduit keys a standalone plugin by. Exports LDFLAGS for the build.
+      - name: Check the version stamp
+        env:
+          TAG: ${{ github.ref_name }}
+        run: ./scripts/check-version-stamp.sh "$TAG"
+
       # The Action uploads signed assets with `gh release upload` (no create),
       # so the release must exist first. release.yml (GoReleaser) also creates
       # it on this same tag — both fire in parallel with no ordering. Create it
-      # here if absent (idempotent: `|| true` on the already-exists race);
-      # GoReleaser's `release.mode: keep-existing` then tolerates it. --generate-notes
-      # gives reasonable notes even when this step wins the race.
+      # here if absent. Either order is safe: this step tolerates a release
+      # GoReleaser created first (the `|| echo` below), and GoReleaser keeps a
+      # release that already exists, which is its default behaviour, not a
+      # setting in .goreleaser.yml. --generate-notes gives reasonable notes
+      # even when this step wins the race.
       - name: Ensure the release exists
         env:
           GH_TOKEN: ${{ github.token }}
@@ -54,11 +69,10 @@ jobs:
           mode: build
           connector-name: otlp
           version: ${{ github.ref_name }}
-          # Same ldflags as .goreleaser.yml, so the registry binary reports its
-          # version instead of "(devel)". The tag is a semver (the trigger's
-          # pattern), safe to interpolate.
+          # $LDFLAGS comes from the stamp check above: the ldflags line of
+          # .goreleaser.yml with this tag, proven to stamp the version.
           build-command: |
-            CGO_ENABLED=0 go build -ldflags "-s -w -X 'github.com/conduitio/conduit-connector-otlp.version=${{ github.ref_name }}'" -o "$OUTPUT_PATH" ./cmd/connector
+            CGO_ENABLED=0 go build -ldflags "$LDFLAGS" -o "$OUTPUT_PATH" ./cmd/connector
 
       - name: Format subjects for the SLSA generator
         id: hash
