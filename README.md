@@ -3,10 +3,10 @@
 [Conduit](https://conduit.io) connector for <!-- readmegen:name -->Otlp<!-- /readmegen:name -->.
 
 <!-- readmegen:description -->
-Receives OTLP logs over gRPC and answers each export only after Conduit
+Receives OTLP logs over gRPC and HTTP and answers each export only after Conduit
 has acknowledged every record in it, so the sender's queue and retry
 window cover a Conduit outage. One record per LogRecord, with its resource
-and scope. HTTP intake follows.<!-- /readmegen:description -->
+and scope.<!-- /readmegen:description -->
 
 ## Source
 
@@ -15,23 +15,30 @@ every record of it, so a sender's own retry and queue cover a Conduit outage. Th
 relies on (verified against the OpenTelemetry Collector), are in ConduitIO/conduit
 `docs/design-documents/20261214-security-data-connectors.md` (section 1d) and its OTLP premises addendum.
 
-**Status: gRPC intake.** HTTP/protobuf and OTLP/JSON intake come next.
+**Intake:** OTLP/gRPC on `address` (4317) and OTLP/HTTP on `http.address` (4318, `POST /v1/logs`,
+`application/x-protobuf` or `application/json`, gzip or not; `none` turns it off). Both share the same ledger and
+auth.
 
 ### What the receiver answers
 
 - **Success** only after Conduit acknowledged every record of the export. The sender deletes the data on success.
-- **`UNAVAILABLE` with `RetryInfo`** for everything else, so the sender keeps the data and retries: the records were
+- **`UNAVAILABLE` with `RetryInfo`** (gRPC) or **503 with `Retry-After`** (HTTP) for everything else, so the sender keeps the data and retries: the records were
   not acknowledged within `ackTimeout` (they stay in flight; the retry may duplicate them), the caller's deadline is
   near, the pending limits are reached, the receiver is shutting down, the request is over `maxRequestBytes`
   (`otlp.request_too_large`), or the bearer token is wrong (`otlp.auth_rejected`). A Collector drops data on
-  `INVALID_ARGUMENT`, `UNAUTHENTICATED`, `RESOURCE_EXHAUSTED` without `RetryInfo` and on a partial success, so the
-  receiver never sends them.
+  `INVALID_ARGUMENT`, `UNAUTHENTICATED`, `RESOURCE_EXHAUSTED` without `RetryInfo`, HTTP 400, 413 and 500, and on a
+  partial success, so the receiver never sends them. Over HTTP that includes a wrong path or method (a misconfigured
+  sender keeps its data) and a body over `maxRequestBytes`, which is read only up to the limit, compressed and
+  decompressed.
 - A request over `maxRequestHardCap` (256 MiB) is refused by the gRPC library before the receiver sees it, and the
   sender drops it. The source detects it and stops with `otlp.request_over_hard_cap` (a decided, bounded residual: a
   Collector at its defaults accepts at most 4 MiB per request).
-- A body that is not an OTLP request, or that cannot be decompressed, is kept as one raw record
-  (`otlp.malformed=true`), acknowledged, then answered with success.
-- Compression: gzip, zstd and snappy, every compression the Collector's `otlp_grpc` exporter offers (0.167.0).
+- A body that is not an OTLP request (undecodable, a broken gzip stream, an unknown content type or encoding, or a gRPC
+  body its decompressor cannot read) is kept as one raw record with its bytes as received (`otlp.malformed=true`),
+  acknowledged, then answered with success.
+- Compression: every one the Collector offers (0.167.0). gRPC: gzip, zstd, snappy. HTTP: gzip, zstd, snappy (block),
+  x-snappy-framed, deflate and zlib (both zlib-wrapped), lz4. Fixtures in `test/premises/`.
+- `GET /` on the HTTP address answers 200, for health checks.
 - Anything the gRPC library still answers before the receiver runs (for example `UNIMPLEMENTED` for an unknown
   compression) is dropped by the sender, so the source stops with `otlp.request_refused_by_library`.
 - A request whose handling panics is kept as one raw record with its bytes (`otlp.malformed=true`,
@@ -115,6 +122,12 @@ pipelines:
           # Type: string
           # Required: no
           auth.bearer.tokens: ""
+          # HTTPAddress is the OTLP/HTTP listen address (host:port; POST
+          # /v1/logs, protobuf or OTLP/JSON, gzip or not). OTLP/HTTP uses 4318.
+          # `none` turns HTTP intake off.
+          # Type: string
+          # Required: no
+          http.address: "127.0.0.1:4318"
           # MaxConcurrentStreams bounds the requests read at once, and so memory
           # (about 4.5 times the request size each).
           # Type: int
@@ -248,8 +261,9 @@ Run `make build` to build the connector.
 - `make test`: unit tests with the race detector.
 - `make guardmut`: removes each `// guard:` marker under `internal/` in turn and requires the test named by the marker
   to fail. The baseline of survivors (`.github/guardmut-baseline.txt`) is empty and may only shrink.
-- `make test-chaos`: SIGKILLs the receiver, and the Collector feeding it, while 3000 records flow, and checks every
-  record arrives at least once (Docker; the Collector image the premises were verified on, pinned by digest).
+- `make test-chaos`: through the Collector's `otlp_grpc` exporter (gzip, zstd, snappy) and `otlphttp` (every
+  compression it offers), SIGKILLs the
+  receiver, and the Collector feeding it, while 3000 records flow, and checks every record arrives at least once (Docker; the Collector image the premises were verified on, pinned by digest).
 
 ## How to release?
 
@@ -265,5 +279,4 @@ The release is done in two steps:
 
 ## Planned work
 
-- [ ] HTTP/protobuf and OTLP/JSON intake.
 - [ ] Collector-in-Docker integration tests, registry entry, first release.

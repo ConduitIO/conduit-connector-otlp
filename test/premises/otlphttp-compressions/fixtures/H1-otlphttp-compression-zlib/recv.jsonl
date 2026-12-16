@@ -1,0 +1,1 @@
+{"t":"02:10:54.987","transport":"http","n":0,"answer":"200 partialRejected=0","encoding":"zlib","ctype":"application/x-protobuf","ua":"OpenTelemetry Collector Contrib/0.167.0 (linux/arm64)","bytes":200,"utf8Valid":true,"strictProtoErr":"proto: cannot parse invalid wire-format data","rawHead":"789ce2ea67137acb2ae411c4","err":"decode: unexpected EOF"}

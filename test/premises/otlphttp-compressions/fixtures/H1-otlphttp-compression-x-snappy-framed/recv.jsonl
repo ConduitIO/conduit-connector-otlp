@@ -1,0 +1,1 @@
+{"t":"02:10:41.316","transport":"http","n":0,"answer":"200 partialRejected=0","encoding":"x-snappy-framed","ctype":"application/x-protobuf","ua":"OpenTelemetry Collector Contrib/0.167.0 (linux/arm64)","bytes":269,"utf8Valid":true,"strictProtoErr":"proto: cannot parse invalid wire-format data","rawHead":"ff060000734e6150705900ff","err":"decode: proto: illegal wireType 7"}

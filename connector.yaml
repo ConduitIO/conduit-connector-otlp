@@ -3,10 +3,10 @@ specification:
   name: otlp
   summary: OpenTelemetry (OTLP) logs receiver for Conduit.
   description: |-
-    Receives OTLP logs over gRPC and answers each export only after Conduit
+    Receives OTLP logs over gRPC and HTTP and answers each export only after Conduit
     has acknowledged every record in it, so the sender's queue and retry
     window cover a Conduit outage. One record per LogRecord, with its resource
-    and scope. HTTP intake follows.
+    and scope.
   version: v0.0.0
   author: Meroxa, Inc.
   source:
@@ -53,6 +53,14 @@ specification:
           data on UNAUTHENTICATED.
         type: string
         default: ""
+        validations: []
+      - name: http.address
+        description: |-
+          HTTPAddress is the OTLP/HTTP listen address (host:port; POST
+          /v1/logs, protobuf or OTLP/JSON, gzip or not). OTLP/HTTP uses 4318.
+          `none` turns HTTP intake off.
+        type: string
+        default: 127.0.0.1:4318
         validations: []
       - name: maxConcurrentStreams
         description: |-

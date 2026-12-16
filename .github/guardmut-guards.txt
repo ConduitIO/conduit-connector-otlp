@@ -9,6 +9,7 @@ otlp-auth-checked
 otlp-capacity-before-enqueue
 otlp-deadline-clamp
 otlp-hard-cap-stops
+otlp-http-refusal-503
 otlp-invalid-utf8-proto-payload
 otlp-library-refusal-stops
 otlp-malformed-kept

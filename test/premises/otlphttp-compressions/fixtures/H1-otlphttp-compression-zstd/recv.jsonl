@@ -1,0 +1,1 @@
+{"t":"02:10:27.456","transport":"http","n":0,"answer":"200 partialRejected=0","encoding":"zstd","ctype":"application/x-protobuf","ua":"OpenTelemetry Collector Contrib/0.167.0 (linux/arm64)","bytes":208,"utf8Valid":true,"strictProtoErr":"proto: cannot parse invalid wire-format data","rawHead":"28b52ffd440012020d060064","err":"decode: proto: Link: illegal field=0 (tag=6, pos=10)"}

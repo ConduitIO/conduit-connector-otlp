@@ -39,6 +39,10 @@ type SourceConfig struct {
 
 	// Address is the gRPC listen address (host:port). OTLP/gRPC uses 4317.
 	Address string `json:"address" default:"127.0.0.1:4317"`
+	// HTTPAddress is the OTLP/HTTP listen address (host:port; POST
+	// /v1/logs, protobuf or OTLP/JSON, gzip or not). OTLP/HTTP uses 4318.
+	// `none` turns HTTP intake off.
+	HTTPAddress string `json:"http.address" default:"127.0.0.1:4318"`
 
 	// AuthBearerTokens are the accepted bearer tokens (`authorization: Bearer
 	// <token>`). Several allow rotation. Required unless allowUnauthenticated
@@ -113,13 +117,20 @@ func (c *SourceConfig) options() receiver.Options {
 		streams = uint32(c.MaxConcurrentStreams) //nolint:gosec // checked positive
 	}
 	return receiver.Options{
-		Address: c.Address, BearerTokens: c.AuthBearerTokens, AllowUnauthenticated: c.AllowUnauthenticated,
+		Address: c.Address, HTTPAddress: c.httpAddress(), BearerTokens: c.AuthBearerTokens, AllowUnauthenticated: c.AllowUnauthenticated,
 		TLSCertFile: c.TLSCertFile, TLSKeyFile: c.TLSKeyFile,
 		SenderProfile: c.SenderProfile, SenderExportTimeout: c.SenderExportTimeout, SenderRetryWindow: c.SenderRetryWindow,
 		MinSenderRetryWindow: c.MinSenderRetryWindow, AllowVolatileQueue: c.SenderAllowVolatileQueue, AckTimeout: c.AckTimeout,
 		MaxRequestBytes: c.MaxRequestBytes, MaxRequestHardCap: c.MaxRequestHardCap, MaxConcurrentStreams: streams,
 		MaxPendingRecords: c.MaxPendingRecords, MaxPendingBytes: c.MaxPendingBytes, PayloadFormat: c.PayloadFormat,
 	}
+}
+
+func (c *SourceConfig) httpAddress() string {
+	if c.HTTPAddress == "none" {
+		return ""
+	}
+	return c.HTTPAddress
 }
 
 // Validate refuses a configuration the receiver would not open with.

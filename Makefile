@@ -9,7 +9,7 @@ test:
 	go test $(GOTEST_FLAGS) -race ./...
 
 # Kill -9 chaos test: the receiver and a Collector with a persistent queue
-# (test/chaos, Docker). Ports 47517, 47527, 47528.
+# (test/chaos, Docker), over gRPC and HTTP. Ports 47517, 47518, 47527, 47528.
 .PHONY: test-chaos
 test-chaos:
 	OTLP_CHAOS=1 go test $(GOTEST_FLAGS) -count=1 -v -timeout 15m ./test/chaos

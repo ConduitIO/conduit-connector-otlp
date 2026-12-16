@@ -44,6 +44,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -70,6 +71,9 @@ type Receiver struct {
 	ledger     *ledger
 	srv        *grpc.Server
 	lis        net.Listener
+	httpSrv    *http.Server
+	httpLis    net.Listener
+	httpSlots  chan struct{}
 	now        func() time.Time
 
 	shutdown  chan struct{}
@@ -94,6 +98,7 @@ func New(opts Options, log zerolog.Logger) (*Receiver, error) {
 		ledger:   newLedger(opts.MaxPendingRecords, opts.MaxPendingBytes),
 		now:      time.Now,
 		shutdown: make(chan struct{}), fatal: make(chan error),
+		httpSlots: make(chan struct{}, opts.MaxConcurrentStreams),
 	}, nil
 }
 
@@ -108,12 +113,17 @@ func (r *Receiver) Start(ctx context.Context) error {
 		grpc.ForceServerCodecV2(rawCodec{}),
 		grpc.StatsHandler(hardCapStats{r: r}),
 	}
+	var tlsCfg *tls.Config
 	if r.opts.TLSCertFile != "" {
 		cert, err := tls.LoadX509KeyPair(r.opts.TLSCertFile, r.opts.TLSKeyFile)
 		if err != nil {
 			return errf(CodeConfigInvalid, "tls.certFile", "check the certificate and key files", "loading TLS key pair: %v", err)
 		}
-		sopts = append(sopts, grpc.Creds(credentials.NewTLS(&tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12})))
+		tlsCfg = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
+		sopts = append(sopts, grpc.Creds(credentials.NewTLS(tlsCfg)))
+	}
+	if err := r.startHTTP(ctx, tlsCfg); err != nil {
+		return err
 	}
 	lis, err := (&net.ListenConfig{}).Listen(ctx, "tcp", r.opts.Address)
 	if err != nil {
@@ -137,8 +147,43 @@ func (r *Receiver) Start(ctx context.Context) error {
 	return nil
 }
 
-// Addr is the address the receiver listens on (after Start).
+// Addr is the gRPC address the receiver listens on (after Start).
 func (r *Receiver) Addr() string { return r.lis.Addr().String() }
+
+// HTTPAddr is the HTTP address, or "" when HTTP intake is off.
+func (r *Receiver) HTTPAddr() string {
+	if r.httpLis == nil {
+		return ""
+	}
+	return r.httpLis.Addr().String()
+}
+
+func (r *Receiver) startHTTP(ctx context.Context, tlsCfg *tls.Config) error {
+	if r.opts.HTTPAddress == "" {
+		return nil
+	}
+	lis, err := (&net.ListenConfig{}).Listen(ctx, "tcp", r.opts.HTTPAddress)
+	if err != nil {
+		return fmt.Errorf("listening on %s: %w", r.opts.HTTPAddress, err)
+	}
+	if tlsCfg != nil {
+		lis = tls.NewListener(lis, tlsCfg)
+	}
+	r.httpLis = lis
+	r.httpSrv = &http.Server{
+		Handler:           http.HandlerFunc(r.serveHTTP),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       2 * time.Minute,
+		IdleTimeout:       2 * time.Minute,
+	}
+	r.wg.Add(1)
+	go func() {
+		defer r.wg.Done()
+		_ = r.httpSrv.Serve(lis)
+	}()
+	r.log.Info().Str("address", lis.Addr().String()).Msg("otlp receiver listening on HTTP")
+	return nil
+}
 
 // Read returns up to n records, blocking until at least one is available,
 // the receiver stopped with a fatal error, or ctx ends.
@@ -171,7 +216,11 @@ func (r *Receiver) Ack(pos opencdc.Position) error { return r.ledger.ack(pos) }
 // Close answers every open request UNAVAILABLE (never success) and stops.
 func (r *Receiver) Close(ctx context.Context) error {
 	r.closeOnce.Do(func() { close(r.shutdown) })
+	hctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	r.closeHTTP(hctx)
 	if r.srv == nil {
+		r.wg.Wait()
 		return nil
 	}
 	done := make(chan struct{})
@@ -203,101 +252,150 @@ func (r *Receiver) stop(err error) {
 	})
 }
 
-// unavailable is the only refusal the receiver sends: the sender retries it.
-func (r *Receiver) unavailable(code, format string, args ...any) error {
-	st := status.New(codes.Unavailable, code+": "+fmt.Sprintf(format, args...))
+// refusal is every non-success answer. gRPC sends it as UNAVAILABLE with
+// RetryInfo, HTTP as 503 with Retry-After: the only answers a sender retries.
+type refusal struct{ code, msg string }
+
+func (f *refusal) Error() string { return f.code + ": " + f.msg }
+
+func refuse(code, format string, args ...any) *refusal {
+	return &refusal{code: code, msg: fmt.Sprintf(format, args...)}
+}
+
+// unavailable is the only refusal the gRPC side sends: the sender retries it.
+func (r *Receiver) unavailable(f *refusal) error {
+	st := status.New(codes.Unavailable, f.Error())
 	if d, err := st.WithDetails(&errdetails.RetryInfo{RetryDelay: durationpb.New(r.opts.RetryDelay)}); err == nil {
 		st = d
 	}
 	return st.Err() //nolint:wrapcheck // a gRPC status is the answer itself
 }
 
-// export handles one Export call. body is the decompressed request.
+// export handles one gRPC Export call. body is the decompressed request.
 func (r *Receiver) export(ctx context.Context, body []byte) ([]byte, error) {
 	markHandled(ctx)
-	// guard: otlp-auth-checked tests=^TestExport_UnauthenticatedIsUnavailable$ pkgs=./internal/receiver
-	if !r.authenticated(ctx) {
-		r.log.Warn().Str("code", CodeAuthRejected).Msg("export request without a valid bearer token, answered UNAVAILABLE")
-		return nil, r.unavailable(CodeAuthRejected, "authentication failed")
+	md, _ := metadata.FromIncomingContext(ctx)
+	if f := r.ingest(ctx, "grpc", md.Get("authorization"), body, decodeProto); f != nil {
+		return nil, r.unavailable(f)
+	}
+	resp, err := plogotlp.NewExportResponse().MarshalProto()
+	if err != nil {
+		return nil, r.unavailable(refuse(CodeConfigInvalid, "encoding the response: %v", err))
+	}
+	return resp, nil
+}
+
+func decodeProto(b []byte) (plogotlp.ExportRequest, error) {
+	req := plogotlp.NewExportRequest()
+	return req, req.UnmarshalProto(b) //nolint:wrapcheck // reported as the malformed record's decode error
+}
+
+func decodeJSON(b []byte) (plogotlp.ExportRequest, error) {
+	req := plogotlp.NewExportRequest()
+	return req, req.UnmarshalJSON(b) //nolint:wrapcheck // reported as the malformed record's decode error
+}
+
+// ingest is the transport-independent core: authenticate, check the size,
+// decode (or keep a malformed body), enqueue, and wait for every ack. It
+// returns nil only when every record of the request was acknowledged.
+func (r *Receiver) ingest(ctx context.Context, transport string, auth []string, body []byte,
+	decode func([]byte) (plogotlp.ExportRequest, error),
+) *refusal {
+	// guard: otlp-auth-checked tests=^TestExport_UnauthenticatedIsUnavailable$|^TestHTTP_UnauthenticatedIs503$ pkgs=./internal/receiver
+	if !r.authenticated(auth) {
+		r.log.Warn().Str("code", CodeAuthRejected).Str("transport", transport).Msg("export request without a valid bearer token, refused retryably")
+		return refuse(CodeAuthRejected, "authentication failed")
 	}
 	// Over maxRequestBytes: refuse retryably so the sender keeps it; an
 	// operator can raise the limit within the sender's window (O14).
+	// HTTP answers the same refusal earlier, while reading (TestHTTP_OversizedBodyIs503, TestHTTP_GzipBombIs503).
 	// guard: otlp-request-too-large-retryable tests=^TestExport_TooLargeIsUnavailable$ pkgs=./internal/receiver
 	if len(body) > r.opts.MaxRequestBytes {
-		r.log.Error().Str("code", CodeRequestTooLarge).Int("size", len(body)).Int("limit", r.opts.MaxRequestBytes).
-			Msg("export request over maxRequestBytes, answered UNAVAILABLE; the sender keeps it and retries: raise maxRequestBytes within its retry window")
-		return nil, r.unavailable(CodeRequestTooLarge, "%d bytes over maxRequestBytes %d", len(body), r.opts.MaxRequestBytes)
+		return r.tooLarge(transport, len(body))
 	}
 	received := r.now()
-	req := plogotlp.NewExportRequest()
 	var recs []opencdc.Record
 	if raw, why, marked := unmarkRaw(body); marked {
-		// A body the decompressor could not decompress (compression.go):
+		// A body the gRPC decompressor could not decompress (compression.go):
 		// kept as received, like any malformed body.
-		recs = []opencdc.Record{malformedRecord(raw, fmt.Errorf("%w: %s", errUndecompressable, why), "grpc", received)}
-		r.log.Warn().Str("code", CodeMalformedBody).Int("size", len(raw)).Str("error", why).
-			Msg("export body could not be decompressed, kept as one raw record")
-	} else if err := req.UnmarshalProto(body); err != nil {
-		// guard: otlp-malformed-kept tests=^TestExport_MalformedBodyIsKept$ pkgs=./internal/receiver
-		recs = []opencdc.Record{malformedRecord(body, err, "grpc", received)}
-		r.log.Warn().Str("code", CodeMalformedBody).Int("size", len(body)).Err(err).
-			Msg("export body is not an OTLP request, kept as one raw record")
+		recs = []opencdc.Record{malformedRecord(raw, fmt.Errorf("%w: %s", errUndecompressable, why), transport, received)}
+		r.malformed(transport, len(raw), errUndecompressable)
+	} else if req, err := decode(body); err != nil {
+		// guard: otlp-malformed-kept tests=^TestExport_MalformedBodyIsKept$|^TestHTTP_MalformedBodiesAreKept$ pkgs=./internal/receiver
+		recs = []opencdc.Record{malformedRecord(body, err, transport, received)}
+		r.malformed(transport, len(body), err)
 	} else {
 		var merr error
-		recs, merr = mapRequest(req, r.opts.PayloadFormat, "grpc", received)
+		recs, merr = mapRequest(req, r.opts.PayloadFormat, transport, received)
 		if merr != nil {
-			return nil, r.unavailable(CodeConfigInvalid, "mapping the request: %v", merr)
+			return refuse(CodeConfigInvalid, "mapping the request: %v", merr)
 		}
 	}
+	return r.enqueueAndWait(ctx, recs)
+}
+
+func (r *Receiver) tooLarge(transport string, size int) *refusal {
+	r.log.Error().Str("code", CodeRequestTooLarge).Str("transport", transport).Int("size", size).Int("limit", r.opts.MaxRequestBytes).
+		Msg("export request over maxRequestBytes, refused retryably; the sender keeps it and retries: raise maxRequestBytes within its retry window")
+	return refuse(CodeRequestTooLarge, "%d bytes over maxRequestBytes %d", size, r.opts.MaxRequestBytes)
+}
+
+func (r *Receiver) malformed(transport string, size int, err error) {
+	r.log.Warn().Str("code", CodeMalformedBody).Str("transport", transport).Int("size", size).Err(err).
+		Msg("export body is not an OTLP request, kept as one raw record")
+}
+
+func (r *Receiver) enqueueAndWait(ctx context.Context, recs []opencdc.Record) *refusal {
 	// A caller with no time left would retry whatever happens: refuse before
 	// any record enters the pipeline, so that retry is not a duplicate.
 	if dl, ok := ctx.Deadline(); ok && time.Until(dl) <= deadlineMargin {
-		return nil, r.unavailable(CodeAckTimeout, "the caller's deadline is too close to wait for acknowledgment")
+		return refuse(CodeAckTimeout, "the caller's deadline is too close to wait for acknowledgment")
 	}
 	pending, ok := r.ledger.add(recs)
 	if !ok {
-		return nil, r.unavailable(CodeBusy, "%d records pending, at the limit", r.opts.MaxPendingRecords)
+		return refuse(CodeBusy, "%d records pending, at the limit", r.opts.MaxPendingRecords)
 	}
 	return r.await(ctx, pending, len(recs))
 }
 
 // keepPanicked keeps the bytes of a request whose handling panicked as one
-// raw record, waits for its ack, and answers like any request. If records
-// were already enqueued before the panic, the raw record duplicates them;
-// that is the price of never losing the request. A second panic, or a request
-// that is not authenticated or is over the limit, is refused retryably.
-func (r *Receiver) keepPanicked(ctx context.Context, body []byte, p any) (resp []byte, err error) {
+// raw record, waits for its ack, and answers like any request (review B4 on
+// #11). If records were already enqueued before the panic, the raw record
+// duplicates them; that is the price of never losing the request. A second
+// panic, or a request that is not authenticated or is over the limit, is
+// refused retryably.
+func (r *Receiver) keepPanicked(ctx context.Context, transport string, auth []string, body []byte, p any) (f *refusal) {
 	defer func() {
 		if p2 := recover(); p2 != nil {
-			r.log.Error().Str("code", CodeHandlerPanic).Interface("panic", p2).Msg("keeping a panicked request panicked too, answered UNAVAILABLE")
-			resp, err = nil, r.unavailable(CodeHandlerPanic, "the receiver failed on this request")
+			r.log.Error().Str("code", CodeHandlerPanic).Interface("panic", p2).Msg("keeping a panicked request panicked too, refused retryably")
+			f = refuse(CodeHandlerPanic, "the receiver failed on this request")
 		}
 	}()
-	r.log.Error().Str("code", CodeHandlerPanic).Interface("panic", p).Int("size", len(body)).
+	r.log.Error().Str("code", CodeHandlerPanic).Str("transport", transport).Interface("panic", p).Int("size", len(body)).
 		Msg("export handler panicked; the request is kept as one raw record")
-	if !r.authenticated(ctx) {
-		return nil, r.unavailable(CodeAuthRejected, "authentication failed")
+	if !r.authenticated(auth) {
+		return refuse(CodeAuthRejected, "authentication failed")
 	}
 	if len(body) > r.opts.MaxRequestBytes {
-		return nil, r.unavailable(CodeRequestTooLarge, "%d bytes over maxRequestBytes %d", len(body), r.opts.MaxRequestBytes)
+		return refuse(CodeRequestTooLarge, "%d bytes over maxRequestBytes %d", len(body), r.opts.MaxRequestBytes)
 	}
 	if raw, _, marked := unmarkRaw(body); marked {
 		body = raw
 	}
-	rec := malformedRecord(body, fmt.Errorf("%w: %v", errHandlerPanic, p), "grpc", time.Now())
+	rec := malformedRecord(body, fmt.Errorf("%w: %v", errHandlerPanic, p), transport, time.Now())
 	rec.Metadata[MetaHandlerPanic] = metaTrue
 	pending, ok := r.ledger.add([]opencdc.Record{rec})
 	if !ok {
-		return nil, r.unavailable(CodeBusy, "%d records pending, at the limit", r.opts.MaxPendingRecords)
+		return refuse(CodeBusy, "%d records pending, at the limit", r.opts.MaxPendingRecords)
 	}
 	return r.await(ctx, pending, 1)
 }
 
-// await answers success once every record of the request is acknowledged, and
-// UNAVAILABLE at the ack timeout, before the caller's deadline, or on
-// shutdown. The records stay in flight in the last three cases, so the
-// sender's retry may duplicate them; it never loses them.
-func (r *Receiver) await(ctx context.Context, pending *request, n int) ([]byte, error) {
+// await returns nil once every record of the request is acknowledged, and a
+// refusal at the ack timeout, before the caller's deadline, or on shutdown.
+// The records stay in flight in the last three cases, so the sender's retry
+// may duplicate them; it never loses them.
+func (r *Receiver) await(ctx context.Context, pending *request, n int) *refusal {
 	wait := r.ackTimeout
 	if dl, ok := ctx.Deadline(); ok {
 		// Answer before the caller gives up, whatever the profile declared (O5).
@@ -314,29 +412,26 @@ func (r *Receiver) await(ctx context.Context, pending *request, n int) ([]byte, 
 	case <-pending.done:
 		// Invariant 1: success only after every record of the request was
 		// acknowledged.
-		resp, err := plogotlp.NewExportResponse().MarshalProto()
-		if err != nil {
-			return nil, r.unavailable(CodeConfigInvalid, "encoding the response: %v", err)
-		}
-		return resp, nil
+		return nil
 	case <-t.C:
 		r.log.Warn().Str("code", CodeAckTimeout).Int("records", n).Dur("waited", wait).
-			Msg("records not acknowledged in time, answered UNAVAILABLE; the sender's retry may duplicate them")
-		return nil, r.unavailable(CodeAckTimeout, "%d records not acknowledged within %s", n, wait)
+			Msg("records not acknowledged in time, refused retryably; the sender's retry may duplicate them")
+		return refuse(CodeAckTimeout, "%d records not acknowledged within %s", n, wait)
 	case <-r.shutdown:
 		// Never success on shutdown (TestClose_AnswersUnavailable).
-		return nil, r.unavailable(CodeAckTimeout, "receiver shutting down before the records were acknowledged")
+		return refuse(CodeAckTimeout, "receiver shutting down before the records were acknowledged")
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return refuse(CodeAckTimeout, "the caller went away: %v", ctx.Err())
 	}
 }
 
-func (r *Receiver) authenticated(ctx context.Context) bool {
+// authenticated checks the request's authorization values (gRPC metadata or
+// HTTP headers) against the configured bearer tokens.
+func (r *Receiver) authenticated(auth []string) bool {
 	if len(r.opts.BearerTokens) == 0 {
 		return true // allowUnauthenticated on loopback, checked at Validate
 	}
-	md, _ := metadata.FromIncomingContext(ctx)
-	for _, v := range md.Get("authorization") {
+	for _, v := range auth {
 		tok, ok := strings.CutPrefix(v, "Bearer ")
 		if !ok {
 			continue
@@ -404,13 +499,20 @@ var serviceDesc = grpc.ServiceDesc{
 			// like a malformed body.
 			defer func() {
 				if p := recover(); p != nil {
-					var resp []byte
-					// guard: otlp-panic-kept tests=^TestExport_PanicKeepsTheBytesOnce$ pkgs=./internal/receiver
-					resp, err = recv.keepPanicked(ctx, in.b, p)
-					out = &rawMsg{b: resp}
-					if err != nil {
-						out = nil
+					md, _ := metadata.FromIncomingContext(ctx)
+					var f *refusal //nolint:staticcheck // the guard below must be a plain assignment
+					// guard: otlp-panic-kept tests=^TestExport_PanicKeepsTheBytesOnce$|^TestHTTP_PanicKeepsTheBytesOnce$ pkgs=./internal/receiver
+					f = recv.keepPanicked(ctx, "grpc", md.Get("authorization"), in.b, p)
+					if f != nil {
+						out, err = nil, recv.unavailable(f)
+						return
 					}
+					resp, merr := plogotlp.NewExportResponse().MarshalProto()
+					if merr != nil {
+						out, err = nil, recv.unavailable(refuse(CodeConfigInvalid, "encoding the response: %v", merr))
+						return
+					}
+					out, err = &rawMsg{b: resp}, nil
 				}
 			}()
 			resp, err := recv.export(ctx, in.b)
