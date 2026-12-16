@@ -261,6 +261,38 @@ func (r *Receiver) export(ctx context.Context, body []byte) ([]byte, error) {
 	return r.await(ctx, pending, len(recs))
 }
 
+// keepPanicked keeps the bytes of a request whose handling panicked as one
+// raw record, waits for its ack, and answers like any request. If records
+// were already enqueued before the panic, the raw record duplicates them;
+// that is the price of never losing the request. A second panic, or a request
+// that is not authenticated or is over the limit, is refused retryably.
+func (r *Receiver) keepPanicked(ctx context.Context, body []byte, p any) (resp []byte, err error) {
+	defer func() {
+		if p2 := recover(); p2 != nil {
+			r.log.Error().Str("code", CodeHandlerPanic).Interface("panic", p2).Msg("keeping a panicked request panicked too, answered UNAVAILABLE")
+			resp, err = nil, r.unavailable(CodeHandlerPanic, "the receiver failed on this request")
+		}
+	}()
+	r.log.Error().Str("code", CodeHandlerPanic).Interface("panic", p).Int("size", len(body)).
+		Msg("export handler panicked; the request is kept as one raw record")
+	if !r.authenticated(ctx) {
+		return nil, r.unavailable(CodeAuthRejected, "authentication failed")
+	}
+	if len(body) > r.opts.MaxRequestBytes {
+		return nil, r.unavailable(CodeRequestTooLarge, "%d bytes over maxRequestBytes %d", len(body), r.opts.MaxRequestBytes)
+	}
+	if raw, _, marked := unmarkRaw(body); marked {
+		body = raw
+	}
+	rec := malformedRecord(body, fmt.Errorf("%w: %v", errHandlerPanic, p), "grpc", time.Now())
+	rec.Metadata[MetaHandlerPanic] = metaTrue
+	pending, ok := r.ledger.add([]opencdc.Record{rec})
+	if !ok {
+		return nil, r.unavailable(CodeBusy, "%d records pending, at the limit", r.opts.MaxPendingRecords)
+	}
+	return r.await(ctx, pending, 1)
+}
+
 // await answers success once every record of the request is acknowledged, and
 // UNAVAILABLE at the ack timeout, before the caller's deadline, or on
 // shutdown. The records stay in flight in the last three cases, so the
@@ -326,6 +358,8 @@ var errCodecType = errors.New("rawCodec: unexpected message type")
 
 var errUndecompressable = errors.New("the body could not be decompressed")
 
+var errHandlerPanic = errors.New("the receiver panicked on this request")
+
 // rawCodec is the server's codec: requests arrive as bytes, responses leave as
 // bytes.
 type rawCodec struct{}
@@ -354,7 +388,7 @@ var serviceDesc = grpc.ServiceDesc{
 	HandlerType: (*any)(nil),
 	Methods: []grpc.MethodDesc{{
 		MethodName: "Export",
-		Handler: func(srv any, ctx context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (_ any, err error) {
+		Handler: func(srv any, ctx context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (out any, err error) {
 			var in rawMsg
 			if err := dec(&in); err != nil {
 				return nil, err
@@ -364,13 +398,19 @@ var serviceDesc = grpc.ServiceDesc{
 				return nil, status.Error(codes.Unavailable, "otlp receiver not registered")
 			}
 			// A panic must not reach the library, which would answer
-			// UNKNOWN or kill the plugin: answer UNAVAILABLE, so the sender
-			// keeps the request.
+			// UNKNOWN or kill the plugin. A request that panics every time
+			// would also loop on UNAVAILABLE until the sender drops it, so its
+			// bytes are kept as one raw record instead (review B4 on #11),
+			// like a malformed body.
 			defer func() {
 				if p := recover(); p != nil {
-					recv.log.Error().Str("code", CodeHandlerPanic).Interface("panic", p).
-						Msg("export handler panicked, answered UNAVAILABLE")
-					err = recv.unavailable(CodeHandlerPanic, "the receiver failed on this request")
+					var resp []byte
+					// guard: otlp-panic-kept tests=^TestExport_PanicKeepsTheBytesOnce$ pkgs=./internal/receiver
+					resp, err = recv.keepPanicked(ctx, in.b, p)
+					out = &rawMsg{b: resp}
+					if err != nil {
+						out = nil
+					}
 				}
 			}()
 			resp, err := recv.export(ctx, in.b)

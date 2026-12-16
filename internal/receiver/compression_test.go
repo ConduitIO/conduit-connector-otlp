@@ -141,11 +141,28 @@ func TestStats_CallerGoneDoesNotStop(t *testing.T) {
 	}
 }
 
-// A panic in the handler is answered UNAVAILABLE, never anything else.
-func TestExport_PanicIsUnavailable(t *testing.T) {
+// Review B4 on #11: a request that panics every time is kept once as a raw
+// record and answered success after its ack, instead of looping on
+// UNAVAILABLE until the sender drops it.
+func TestExport_PanicKeepsTheBytesOnce(t *testing.T) {
 	h := newHarness(t, true, nil)
 	h.r.now = func() time.Time { panic("boom") }
-	wantUnavailable(t, h.export(context.Background(), logs(1, 1)), CodeHandlerPanic)
+	req := logs(3, 1)
+	want, err := req.MarshalProto()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.export(context.Background(), req); err != nil {
+		t.Fatalf("export: %v", err)
+	}
+	recs := h.records()
+	if len(recs) != 1 {
+		t.Fatalf("%d records, want the request once", len(recs))
+	}
+	r := recs[0]
+	if r.Metadata[MetaHandlerPanic] != metaTrue || r.Metadata[MetaMalformed] != metaTrue || !bytes.Equal(r.Payload.After.Bytes(), want) {
+		t.Fatalf("record %v %x", r.Metadata, r.Payload.After.Bytes())
+	}
 }
 
 func insecureCreds() credentials.TransportCredentials { return insecure.NewCredentials() }

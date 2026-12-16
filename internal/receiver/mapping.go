@@ -34,6 +34,7 @@ const (
 	MetaPayloadFormat = "otlp.payload_format"
 	MetaInvalidUTF8   = "otlp.invalid_utf8"
 	MetaMalformed     = "otlp.malformed"
+	MetaHandlerPanic  = "otlp.handler_panic"
 	MetaDecodeError   = "otlp.decode_error"
 	MetaTime          = "otlp.time_unix_nano"
 	MetaObservedTime  = "otlp.observed_time_unix_nano"

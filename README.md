@@ -34,7 +34,9 @@ relies on (verified against the OpenTelemetry Collector), are in ConduitIO/condu
 - Compression: gzip, zstd and snappy, every compression the Collector's `otlp_grpc` exporter offers (0.167.0).
 - Anything the gRPC library still answers before the receiver runs (for example `UNIMPLEMENTED` for an unknown
   compression) is dropped by the sender, so the source stops with `otlp.request_refused_by_library`.
-- A panic while handling a request is answered `UNAVAILABLE` (`otlp.handler_panic`).
+- A request whose handling panics is kept as one raw record with its bytes (`otlp.malformed=true`,
+  `otlp.handler_panic=true`), acknowledged, then answered with success, so a request that panics every time is not
+  retried until the sender drops it. If some of its records were already enqueued, they may arrive twice.
 - Every refusal and stop is a coded log line (`otlp.request_too_large`, `otlp.ack_timeout`, ...). A standalone
   connector has no metrics endpoint, so the coded logs are the signal.
 

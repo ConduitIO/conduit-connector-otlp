@@ -49,8 +49,8 @@ const (
 	// unknown compression, an unreadable stream); the sender drops it. The
 	// source stops.
 	CodeRequestRefusedByLibrary = "otlp.request_refused_by_library"
-	// CodeHandlerPanic: the handler panicked; the request was answered
-	// UNAVAILABLE.
+	// CodeHandlerPanic: the handler panicked; the request is kept as one raw
+	// record (metadata otlp.handler_panic).
 	CodeHandlerPanic = "otlp.handler_panic"
 	// CodeMalformedBody: a request body that is not an OTLP export request,
 	// kept as one raw record.

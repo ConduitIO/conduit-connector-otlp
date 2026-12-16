@@ -12,6 +12,7 @@ otlp-hard-cap-stops
 otlp-invalid-utf8-proto-payload
 otlp-library-refusal-stops
 otlp-malformed-kept
+otlp-panic-kept
 otlp-request-too-large-retryable
 otlp-retry-window-floor
 otlp-sender-required
