@@ -250,7 +250,7 @@ func (r *Receiver) refuseHTTP(w http.ResponseWriter, f *refusal) {
 	w.WriteHeader(http.StatusServiceUnavailable)
 	// Only the stable code goes in the body: the message can carry request
 	// data (a path, a method), which is not echoed back.
-	_, _ = io.WriteString(w, f.code)
+	_, _ = io.WriteString(w, f.code) //nolint:gosec,nolintlint // a stable code; gosec flags it on Go 1.27 and not on the CI toolchain
 }
 
 func (r *Receiver) closeHTTP(ctx context.Context) {
