@@ -38,12 +38,13 @@ auth.
   acknowledged, then answered with success.
 - Compression: every one the Collector offers (0.167.0). gRPC: gzip, zstd, snappy. HTTP: gzip, zstd, snappy (block),
   x-snappy-framed, deflate and zlib (both zlib-wrapped), lz4. Fixtures in `test/premises/`.
-- `GET /` on the HTTP address answers 200, for health checks.
+- `GET /` on the HTTP address answers 200 for health checks, and 503 once the source has stopped with a coded error.
 - Anything the gRPC library still answers before the receiver runs (for example `UNIMPLEMENTED` for an unknown
   compression) is dropped by the sender, so the source stops with `otlp.request_refused_by_library`.
 - A request whose handling panics is kept as one raw record with its bytes (`otlp.malformed=true`,
   `otlp.handler_panic=true`), acknowledged, then answered with success, so a request that panics every time is not
-  retried until the sender drops it. If some of its records were already enqueued, they may arrive twice.
+  retried until the sender drops it. If some of its records were already enqueued, they may arrive twice. If keeping
+  it panics too, the source stops with `otlp.handler_panic`; the sender still holds the request.
 - Every refusal and stop is a coded log line (`otlp.request_too_large`, `otlp.ack_timeout`, ...). A standalone
   connector has no metrics endpoint, so the coded logs are the signal.
 

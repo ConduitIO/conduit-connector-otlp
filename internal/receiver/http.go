@@ -46,7 +46,7 @@ const (
 // retryably keeps its data until the configuration is fixed.
 func (r *Receiver) serveHTTP(w http.ResponseWriter, req *http.Request) {
 	if req.Method == http.MethodGet && req.URL.Path == "/" {
-		healthHTTP(w)
+		r.healthHTTP(w)
 		return
 	}
 	ctx := req.Context()
@@ -120,10 +120,16 @@ func (r *Receiver) answerHTTP(w http.ResponseWriter, ctype string) {
 	_, _ = w.Write(out)
 }
 
-// healthHTTP answers a health check for load balancers and probes; it says
-// nothing about any export.
-func healthHTTP(w http.ResponseWriter) {
+// healthHTTP answers a health check for load balancers and probes: 200
+// while the receiver runs, 503 once the source has stopped with a coded error
+// (it no longer reads records). It says nothing about any one export.
+func (r *Receiver) healthHTTP(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	if r.stopped.Load() {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = io.WriteString(w, "stopped\n")
+		return
+	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.WriteString(w, "ok\n")
 }

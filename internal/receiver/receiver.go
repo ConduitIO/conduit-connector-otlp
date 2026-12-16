@@ -47,6 +47,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/conduitio/conduit-commons/opencdc"
@@ -81,7 +82,11 @@ type Receiver struct {
 	fatalOnce sync.Once
 	fatal     chan error
 	fatalErr  error
-	wg        sync.WaitGroup
+	stopped   atomic.Bool
+
+	// keepHook, set in tests only, runs when keeping a panicked request.
+	keepHook func()
+	wg       sync.WaitGroup
 }
 
 // New validates opts and returns a Receiver that is not listening yet.
@@ -240,6 +245,7 @@ func (r *Receiver) Close(ctx context.Context) error {
 func (r *Receiver) stop(err error) {
 	r.fatalOnce.Do(func() {
 		r.fatalErr = err
+		r.stopped.Store(true)
 		go func() {
 			for {
 				select {
@@ -367,12 +373,23 @@ func (r *Receiver) enqueueAndWait(ctx context.Context, recs []opencdc.Record) *r
 func (r *Receiver) keepPanicked(ctx context.Context, transport string, auth []string, body []byte, p any) (f *refusal) {
 	defer func() {
 		if p2 := recover(); p2 != nil {
-			r.log.Error().Str("code", CodeHandlerPanic).Interface("panic", p2).Msg("keeping a panicked request panicked too, refused retryably")
+			// The recovery itself failed, so the request cannot be kept and
+			// would loop on a retryable refusal until the sender drops it.
+			// Stop the source loudly instead; the sender keeps the request
+			// while the source is down.
+			r.log.Error().Str("code", CodeHandlerPanic).Interface("panic", p2).Interface("first_panic", p).
+				Msg("keeping a panicked request panicked too; stopping the source")
+			// guard: otlp-recovery-panic-stops tests=^TestExport_RecoveryPanicStopsTheSource$ pkgs=./internal/receiver
+			r.stop(errf(CodeHandlerPanic, "", "report the request to the connector maintainers; the sender still holds it",
+				"the receiver panicked on a request (%v) and again while keeping it (%v)", p, p2))
 			f = refuse(CodeHandlerPanic, "the receiver failed on this request")
 		}
 	}()
 	r.log.Error().Str("code", CodeHandlerPanic).Str("transport", transport).Interface("panic", p).Int("size", len(body)).
 		Msg("export handler panicked; the request is kept as one raw record")
+	if r.keepHook != nil {
+		r.keepHook()
+	}
 	if !r.authenticated(auth) {
 		return refuse(CodeAuthRejected, "authentication failed")
 	}
