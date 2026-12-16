@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Review B1 on conduit-connector-otlp#11: what Collector 0.167.0's otlp_grpc
+# exporter offers as compression, and what it does with UNIMPLEMENTED and
+# INTERNAL (the codes grpc-go answers before the handler for an unknown
+# compression and an unreadable message). The probe receiver registers gzip only.
+set -u
+. /private/tmp/claude-501/-Users-devarisbrown-Code-projects-conduit-ecosystem-conduit/30bbb8f7-c75c-4961-b476-b9b281876400/scratchpad/otlp-premises/lib.sh
+collector() { # COMPRESSION
+  cat > $P/collector.yaml <<YAML
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+exporters:
+  otlp_grpc:
+    endpoint: host.docker.internal:47317
+    tls:
+      insecure: true
+    compression: $1
+    timeout: 5s
+    retry_on_failure:
+      enabled: true
+      initial_interval: 500ms
+      max_interval: 2s
+      max_elapsed_time: 30s
+service:
+  extensions: [health_check]
+  pipelines:
+    logs:
+      receivers: [otlp]
+      exporters: [otlp_grpc]
+YAML
+}
+for c in zstd snappy lz4 zlib deflate none; do
+  d=$(newcase L1-compression-$c); mode '{"fail":0}'; cp $P/mode.json $d/; collector $c; cp $P/collector.yaml $d/
+  recv_start $d
+  if up; then $PROBE gen -run L1-$c -n 10 -batch 10 > $d/gen.out 2>&1; sleep 5; fi
+  recv_stop; clog $d; down
+  echo "== compression $c: $(grep -c . $d/recv.jsonl 2>/dev/null || echo 0) requests reached the handler; $(grep -o -E 'Dropping data[^{]*|unsupported compression[^"]*|invalid[^"]{0,120}|Decompressor is not installed[^"]*' $d/collector.log | head -2 | tr '\n' ' ')"
+done
+for code in Unimplemented Internal; do
+  d=$(newcase L2-collector-on-$code); mode "{\"fail\":1,\"grpcCode\":\"$code\"}"; cp $P/mode.json $d/; collector gzip; cp $P/collector.yaml $d/
+  recv_start $d; up || continue
+  $PROBE gen -run L2-$code -n 10 -batch 10 > $d/gen.out 2>&1; sleep 5
+  recv_stop; clog $d; down
+  echo "== Collector on $code: $(wc -l < $d/recv.jsonl | tr -d ' ') attempts; $(grep -o -E 'Dropping data.{0,160}|Will retry' $d/collector.log | head -1)"
+done

@@ -1,0 +1,6 @@
+2026-12-16T00:37:01.611Z	info	service@v0.167.0/service.go:234	Starting otelcol-contrib...	{"Version": "0.167.0", "NumCPU": 16, "FIPS140": false}
+2026-12-16T00:37:01.612Z	error	graph/graph.go:490	Failed to start component	{"error": "unsupported compression type \"zlib\"", "type": "Exporter", "id": "otlp_grpc"}
+2026-12-16T00:37:01.612Z	info	service@v0.167.0/service.go:313	Starting shutdown...	{}
+2026-12-16T00:37:01.612Z	info	extensions/extensions.go:72	Stopping extensions...	{}
+2026-12-16T00:37:01.612Z	info	service@v0.167.0/service.go:327	Shutdown complete.	{}
+Error: cannot start pipelines: failed to start "otlp_grpc" exporter: unsupported compression type "zlib"
