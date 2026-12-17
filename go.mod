@@ -5,7 +5,7 @@ go 1.26.11
 require (
 	github.com/conduitio/conduit-commons v0.14.0
 	github.com/conduitio/conduit-connector-sdk v0.18.2
-	github.com/klauspost/compress v1.20.3
+	github.com/klauspost/compress v1.21.0
 	github.com/pierrec/lz4/v4 v4.1.35
 	github.com/rs/zerolog v1.35.1
 	go.opentelemetry.io/collector/pdata v1.73.0
