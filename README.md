@@ -1,6 +1,6 @@
 # Conduit Connector for <!-- readmegen:name -->Otlp<!-- /readmegen:name --> (OpenTelemetry logs)
 
-[Conduit](https://conduit.io) connector for <!-- readmegen:name -->Otlp<!-- /readmegen:name -->.
+[Conduit](https://conduitdata.io) connector for <!-- readmegen:name -->Otlp<!-- /readmegen:name -->.
 
 <!-- readmegen:description -->
 Receives OTLP logs over gRPC and HTTP and answers each export only after Conduit
