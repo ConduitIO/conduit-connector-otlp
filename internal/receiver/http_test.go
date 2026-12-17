@@ -304,14 +304,21 @@ func zl(b []byte) []byte {
 
 func TestHTTP_HealthCheck(t *testing.T) {
 	h := newHarness(t, true, nil)
-	req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://"+h.r.HTTPAddr()+"/", nil)
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
+	health := func() int {
+		req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://"+h.r.HTTPAddr()+"/", nil)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
 	}
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET / answered %d", resp.StatusCode)
+	if c := health(); c != http.StatusOK {
+		t.Fatalf("GET / answered %d while running", c)
+	}
+	h.r.stop(errf(CodeRequestOverHardCap, "", "", "test stop"))
+	if c := health(); c != http.StatusServiceUnavailable {
+		t.Fatalf("GET / answered %d after the source stopped", c)
 	}
 }
 

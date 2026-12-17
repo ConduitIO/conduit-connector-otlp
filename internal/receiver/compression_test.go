@@ -166,3 +166,18 @@ func TestExport_PanicKeepsTheBytesOnce(t *testing.T) {
 }
 
 func insecureCreds() credentials.TransportCredentials { return insecure.NewCredentials() }
+
+// If keeping a panicked request panics too, the source stops with
+// otlp.handler_panic instead of answering a retryable refusal forever.
+func TestExport_RecoveryPanicStopsTheSource(t *testing.T) {
+	h := newHarness(t, true, nil)
+	h.r.now = func() time.Time { panic("boom") }
+	h.r.keepHook = func() { panic("again") } // keeping the request panics as well
+	wantUnavailable(t, h.export(context.Background(), logs(1, 1)), CodeHandlerPanic)
+	eventually(t, "source stopped", func() bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		var e *Error
+		return errors.As(h.readErr, &e) && e.Code == CodeHandlerPanic
+	})
+}
