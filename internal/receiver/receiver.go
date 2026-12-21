@@ -132,6 +132,11 @@ func (r *Receiver) Start(ctx context.Context) error {
 	}
 	lis, err := (&net.ListenConfig{}).Listen(ctx, "tcp", r.opts.Address)
 	if err != nil {
+		// The HTTP server is already serving. Source.Open does not keep a
+		// Receiver that failed to start, so Teardown would never close it:
+		// stop it here or its listener and goroutine outlive the failed Open.
+		// guard: otlp-failed-start-releases-http tests=^TestStart_FailedGRPCListenReleasesHTTP$ pkgs=./internal/receiver
+		r.abortHTTP()
 		return fmt.Errorf("listening on %s: %w", r.opts.Address, err)
 	}
 	r.lis = lis
@@ -188,6 +193,15 @@ func (r *Receiver) startHTTP(ctx context.Context, tlsCfg *tls.Config) error {
 	}()
 	r.log.Info().Str("address", lis.Addr().String()).Msg("otlp receiver listening on HTTP")
 	return nil
+}
+
+// abortHTTP stops an HTTP server started by a Start that then failed.
+func (r *Receiver) abortHTTP() {
+	if r.httpSrv == nil {
+		return
+	}
+	_ = r.httpSrv.Close()
+	r.wg.Wait()
 }
 
 // Read returns up to n records, blocking until at least one is available,

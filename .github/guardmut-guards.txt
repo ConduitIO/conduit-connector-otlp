@@ -8,6 +8,7 @@ otlp-answer-after-every-ack
 otlp-auth-checked
 otlp-capacity-before-enqueue
 otlp-deadline-clamp
+otlp-failed-start-releases-http
 otlp-hard-cap-stops
 otlp-http-refusal-503
 otlp-invalid-utf8-proto-payload
