@@ -4,7 +4,8 @@ go 1.26.11
 
 require (
 	github.com/conduitio/conduit-commons v0.14.0
-	github.com/conduitio/conduit-connector-sdk v0.18.2
+	github.com/conduitio/conduit-connector-protocol v0.12.1
+	github.com/conduitio/conduit-connector-sdk v0.18.5
 	github.com/klauspost/compress v1.21.0
 	github.com/pierrec/lz4/v4 v4.1.35
 	github.com/rs/zerolog v1.35.1
@@ -20,7 +21,6 @@ require (
 	github.com/Masterminds/semver/v3 v3.5.0 // indirect
 	github.com/Masterminds/sprig/v3 v3.3.0 // indirect
 	github.com/bufbuild/protocompile v0.14.2-0.20260127163740-a85d2ef77713 // indirect
-	github.com/conduitio/conduit-connector-protocol v0.12.1 // indirect
 	github.com/conduitio/evolviconf v0.1.1 // indirect
 	github.com/conduitio/evolviconf/evolviyaml v0.1.0 // indirect
 	github.com/conduitio/yaml/v3 v3.3.0 // indirect

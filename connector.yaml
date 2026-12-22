@@ -7,7 +7,7 @@ specification:
     has acknowledged every record in it, so the sender's queue and retry
     window cover a Conduit outage. One record per LogRecord, with its resource
     and scope.
-  version: v0.0.0
+  version: v0.1.0
   author: Meroxa, Inc.
   source:
     parameters:
