@@ -7,7 +7,7 @@ require (
 	github.com/conduitio/conduit-connector-protocol v0.12.1
 	github.com/conduitio/conduit-connector-sdk v0.18.5
 	github.com/klauspost/compress v1.21.0
-	github.com/pierrec/lz4/v4 v4.1.35
+	github.com/pierrec/lz4/v4 v4.2.0
 	github.com/rs/zerolog v1.35.1
 	go.opentelemetry.io/collector/pdata v1.73.0
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261214173527-5f09e1c32006
